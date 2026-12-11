@@ -74,7 +74,7 @@ from product_parser import (DEFAULT_LOCALE, DEFAULT_SORT, PAGE_SIZE, SORTS,
                             detect_bot_challenge, is_product_url,
                             is_supported_url, locale_from_url,
                             locale_is_known, page_url, pages_available,
-                            parse_listing, parse_product_detail,
+                            parse_listing, tiles_belong_elsewhere, parse_product_detail,
                             parse_products, product_link_count,
                             references_own_assets, search_url,
                             total_results)
@@ -468,6 +468,26 @@ def _snapshot(session, url: str):
     return _driver(session)["content"]()
 
 
+_SERVED_BODY_JS = (
+    "var done = arguments[arguments.length - 1];"
+    "fetch(location.href, {credentials: 'include'})"
+    ".then(function (r) { return r.text().then(function (t) {"
+    " done([r.status, t]); }); })"
+    ".catch(function () { done(null); });")
+
+
+def _served_body(session) -> Optional[str]:
+    """This address as the server sends it, read from inside the page."""
+    try:
+        got = session.driver.execute_async_script(_SERVED_BODY_JS)
+    except WebDriverException as e:
+        logger.debug("Could not re-read the served document: %s", e)
+        return None
+    if not got or got[0] != 200:
+        return None
+    return got[1]
+
+
 def handle_captcha_if_present(session, args) -> bool:
     """Detect and solve a challenge. True if something was solved.
 
@@ -735,6 +755,14 @@ def _fetch_one_page(session, args, pool, page_num: int, url: str) -> PageOutcome
     # is MEASURED rather than forgotten — see the "unknown" branch above.
     # Mirrors playwright_scraper.
 
+    # Selenium exposes no response body, so the served document is asked for
+    # again from inside the page: same origin, same cookies, same exit. One
+    # extra request per content page, which is the price of not parsing a
+    # grid the site's own script has already replaced (page_flow.html_to_parse).
+    html, source = page_flow.html_to_parse(_served_body(session), html, None,
+                                           url)
+    logger.debug("Page %d parsed from the %s document.", page_num, source)
+
     if args.dump_html:
         dump_path = (args.dump_html if args.pages == 1
                      else f"{args.dump_html}.page{page_num}")
@@ -775,6 +803,17 @@ def _fetch_one_page(session, args, pool, page_num: int, url: str) -> PageOutcome
         return outcome
 
     products, listing = _parse_for_mode(html, final_url, args, page_num)
+    if listing is not None and tiles_belong_elsewhere(listing):
+        # The rows come from the JSON-LD and are right; what is missing is
+        # every column that only the tile carries. Said loudly, because the
+        # output alone looks normal.
+        logger.warning(
+            "Page %d: only %d of %d row(s) found their own tile among the "
+            "%d on the page — the grid belongs to another slice, so stock, "
+            "colour, collection and 'From' prices are null on this page. "
+            "Re-run with --dump-html and compare the ItemList with the "
+            "data-pid tiles.", page_num, listing.rows_with_tile or 0,
+            len(listing.rows), listing.tiles_on_page or 0)
     logger.info("Parsed %d row(s) from page %d.", len(products), page_num)
 
     if listing is not None:

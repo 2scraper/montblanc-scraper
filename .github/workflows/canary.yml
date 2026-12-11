@@ -188,6 +188,18 @@ jobs:
           want("price_source uses only known values",
                sources <= {"jsonld", "dom", "dom_range"}, str(sources))
 
+          # Whether each page's tiles were read at all is parser health,
+          # unlike stock itself: a stock value of None means "no tile joined".
+          # On 2026-12-11 the site's script replaced the grid of every page
+          # after the first, and pages 2-3 came back with every tile column
+          # null while the price check above still passed most weeks.
+          for page in sorted({r.get("page") for r in rows}):
+              on_page = [r for r in rows if r.get("page") == page]
+              joined = sum(1 for r in on_page if r.get("in_stock") is not None)
+              print(f"page {page}: tile columns on {joined}/{len(on_page)} rows")
+              want(f"page {page} tiles read", joined * 2 >= len(on_page),
+                   f"{joined}/{len(on_page)} rows found their tile")
+
           # in_stock is REPORTED, not asserted. Whether a category happens
           # to hold a sold-out product is stock, not parser health, and an
           # assertion on it would go red with a correct parser.

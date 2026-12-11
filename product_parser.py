@@ -1706,6 +1706,40 @@ class ListingPage:
     page_number: Optional[int] = None
     sort: Optional[str] = None
     site_default_sort: Optional[str] = None
+    # How many JSON-LD rows found their own tile, out of how many tiles the
+    # page holds. A page with tiles where most rows find none is a grid that
+    # belongs to a different slice (see page_flow.html_to_parse): the rows
+    # are right, every tile-only column on them is null.
+    rows_with_tile: Optional[int] = None
+    tiles_on_page: Optional[int] = None
+
+
+def tile_join_counts(html: str) -> Tuple[int, int, int]:
+    """(JSON-LD rows, of those with a tile, tiles on the page)."""
+    if not html:
+        return 0, 0, 0
+    soup = BeautifulSoup(html, "html.parser")
+    nodes = _item_list_products(ld_blocks(soup))
+    tiles = _tile_nodes(soup)
+    tiles_by_base = _by_base(tiles)
+    joined = 0
+    for node in nodes:
+        url = _absolute(node.get("url") or _ld_offer(node).get("url"))
+        if _join_tile((sku_from_url(url) or "").upper(), tiles,
+                      tiles_by_base) is not None:
+            joined += 1
+    return len(nodes), joined, len(tiles)
+
+
+def tiles_belong_elsewhere(listing: "ListingPage") -> bool:
+    """True when the grid on the page is not the grid of these rows.
+
+    Half is the line: a correct page joins every row (24/24 measured), the
+    replaced grid joined 0 and 1 of 24. Anything in between is still worth a
+    look, but not a verdict.
+    """
+    tiles, joined = listing.tiles_on_page or 0, listing.rows_with_tile or 0
+    return bool(listing.rows) and tiles > 0 and joined * 2 < len(listing.rows)
 
 
 def parse_listing(html: str, base_url: str = "", *, page: int = 1,
@@ -1725,6 +1759,7 @@ def parse_listing(html: str, base_url: str = "", *, page: int = 1,
     rows = parse_products(html, base_url, page=page, mode=mode, sort=requested)
     applied_size = applied_page_size(html) or page_size
     total = total_results(html)
+    _, joined, tile_count = tile_join_counts(html)
 
     return ListingPage(
         rows=rows,
@@ -1734,6 +1769,8 @@ def parse_listing(html: str, base_url: str = "", *, page: int = 1,
         page_number=applied_page_number(html) or page,
         sort=requested,
         site_default_sort=default_sort_rule(html),
+        rows_with_tile=joined,
+        tiles_on_page=tile_count,
     )
 
 
