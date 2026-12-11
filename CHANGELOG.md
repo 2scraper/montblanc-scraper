@@ -20,6 +20,7 @@ When it does, the release notes lead with it.
 
 ### Fixed
 
+- Listing pages after the first came back with stock, colour, collection and the 'From' price of variant groups empty. Montblanc's own script replaces the grid after load with the tiles of the first slice, while the JSON-LD still describes the requested page; measured 2026-12-11 on `/en-us/writing-instruments` (price-asc), 0 of 24 tiles on page 3 matched its rows. All three engines now parse the document as the server sent it (Playwright and pyppeteer read the navigation's response; Selenium re-reads the address from inside the page, one extra request per page) and fall back to the live DOM only when that document is not a content page. A page whose rows mostly find no tile is now logged as a warning, and the canary fails on it per page.
 - `--mode product`: a product with no variants no longer names itself in `variant_of` and `base_sku`. As observed on 2026-11-05, Montblanc now publishes such a product as a `ProductGroup` whose only variant is the product itself, where it used to publish a plain `Product`; both shapes now give one row with `variant_of` and `base_sku` empty. Real variant groups are unchanged.
 - Tests only: the README column-count check read a sibling repository's column count in "Related scrapers" as a claim about this schema and failed. It now ignores that section and still checks the rest of the README.
 

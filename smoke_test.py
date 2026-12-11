@@ -2715,14 +2715,18 @@ def _engine_args(engine, extra_argv=()):
 
 
 class _FakeResponse:
-    def __init__(self, status):
-        self.status = status
+    def __init__(self, status, served=None):
+        self.status, self.served = status, served
+
+    def text(self):                           # Playwright and pyppeteer
+        return self.served or ""
 
 
 class _FakePage:
     """Answers every primitive the three engines' fetch paths touch."""
     def __init__(self, fail, status):
         self.fail, self.status, self.url = fail, status, "about:blank"
+        self.served = None                    # the body the server sent
         self.navigations = 0
         self.exc = Exception
 
@@ -2731,7 +2735,10 @@ class _FakePage:
         if self.fail:
             raise self.exc("net::ERR_TIMED_OUT (simulated)")
         self.url = url
-        return _FakeResponse(self.status)
+        return _FakeResponse(self.status, self.served)
+
+    def execute_async_script(self, *a):       # Selenium's re-read of it
+        return [self.status, self.served] if self.served else None
 
     def get(self, url):                       # Selenium's spelling
         self.goto(url)
@@ -2777,11 +2784,13 @@ class _FakeSession:
         self.relaunches += 1
 
 
-def _drive_fetch(module, html, *, fail=False, status=200, pool=None):
+def _drive_fetch(module, html, *, fail=False, status=200, pool=None,
+                 served=None):
     """Run one engine's real `_fetch_one_page` against a fake session."""
     engine = _import_engine_offline(module)
     args = _engine_args(engine)
     page = _FakePage(fail, status)
+    page.served = served
     if module == "playwright_scraper":
         page.exc = engine.PWTimeout
     elif module == "selenium_scraper":
@@ -2803,6 +2812,69 @@ def _drive_fetch(module, html, *, fail=False, status=200, pool=None):
 
 
 _REFUSAL_HTML = "<html><body>Access Denied</body></html>"
+
+
+def _grid_of_another_slice(html):
+    """LISTING_HTML with its tiles swapped for another slice's, as the live
+    DOM looks once the site's own script has replaced the grid: the JSON-LD
+    still describes this page, no tile belongs to it."""
+    head, sep, body = html.partition("</head>")
+    for old, new in (("MB138571", "MB900001"), ("MB132446", "MB900002"),
+                     ("MB132453", "MB900003")):
+        body = body.replace(old, new)
+    return head + sep + body
+
+
+def check_a_replaced_grid_is_noticed_and_not_parsed():
+    """Measured 2026-12-11: on a listing slice after the first, Montblanc's
+    script replaces the served grid with the first slice's tiles. The rows
+    (JSON-LD) stayed right; every tile-only column, including the 'From'
+    price of a variant group, went null on pages 2+ with no warning."""
+    from product_parser import parse_listing, tiles_belong_elsewhere
+    import page_flow
+    live = _grid_of_another_slice(LISTING_HTML)
+
+    good = parse_listing(LISTING_HTML, LISTING_URL)
+    bad = parse_listing(live, LISTING_URL)
+    equal("replaced grid: a served page joins every row",
+          (good.rows_with_tile, good.tiles_on_page), (3, 3))
+    check("replaced grid: a served page is not flagged",
+          not tiles_belong_elsewhere(good))
+    equal("replaced grid: the replaced page joins none",
+          (bad.rows_with_tile, bad.tiles_on_page), (0, 3))
+    check("replaced grid: the replaced page is flagged",
+          tiles_belong_elsewhere(bad))
+
+    equal("replaced grid: the served document is preferred",
+          page_flow.html_to_parse(LISTING_HTML, live, 200, LISTING_URL)[1],
+          "served")
+    equal("replaced grid: no served body falls back to the live DOM",
+          page_flow.html_to_parse(None, live, 200, LISTING_URL)[1], "live")
+    equal("replaced grid: a served refusal is not preferred",
+          page_flow.html_to_parse(_REFUSAL_HTML, live, 200, LISTING_URL)[1],
+          "live")
+
+    for module in ENGINES:
+        for served, want_price, want_stock in ((LISTING_HTML, 515.0, True),
+                                               (None, None, None)):
+            label = "served body" if served else "no served body (control)"
+            try:
+                outcome, _ = _drive_fetch(module, live, served=served)
+            except Exception as exc:          # noqa: BLE001
+                check("%s, replaced grid, %s: does not raise" % (module, label),
+                      False, "%s: %s" % (type(exc).__name__, exc))
+                continue
+            rows = {r.sku: r for r in outcome.products}
+            row = rows.get("MB132446M")
+            check("%s, replaced grid, %s: the row is there" % (module, label),
+                  row is not None, sorted(rows))
+            if row is None:
+                continue
+            equal("%s, replaced grid, %s: 'From' price" % (module, label),
+                  (row.price, row.price_source),
+                  (want_price, "dom_range" if want_price else None))
+            equal("%s, replaced grid, %s: stock from the tile" % (module, label),
+                  row.in_stock, want_stock)
 
 
 def check_no_proxy_paths_never_dereference_the_pool():

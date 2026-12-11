@@ -206,6 +206,30 @@ _PROXY_FAILURE_RE = re.compile(
     re.I)
 
 
+def html_to_parse(served: Optional[str], live: Optional[str],
+                  status: Optional[int] = None, url: str = "") -> Tuple[str, str]:
+    """(html, which) — the document a content page is parsed from.
+
+    Montblanc server-renders the grid, then its own script REPLACES the grid
+    in the live DOM a few seconds after load. On a listing slice
+    (`?start=48&sz=24&srule=...`) the replacement holds the tiles of the
+    FIRST slice while the JSON-LD still describes the requested one: measured
+    2026-12-11, `/en-us/writing-instruments` price-asc, page 3, 0 of 24 tiles
+    matched the page's own ItemList in the rendered DOM (1 of 24 on page 2),
+    and in a session that had already loaded page 1 the swap was in place by
+    `domcontentloaded`. The served document had all 24.
+
+    Tile-only columns (stock, colour, collection, the 'From' price of a
+    variant group) therefore came back null on every page after the first,
+    with nothing in the run saying so. The served document is used whenever
+    it is itself a content page; the live DOM stays the fallback, because a
+    solve replaces the document and the served body is then stale.
+    """
+    if served and classify(served, status, url) == "content":
+        return served, "served"
+    return live or "", "live"
+
+
 def classify_transport_error(exc: BaseException) -> str:
     """Name a fetch that raised instead of answering.
 

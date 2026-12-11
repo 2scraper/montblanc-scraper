@@ -99,7 +99,7 @@ from product_parser import (DEFAULT_LOCALE, DEFAULT_SORT, PAGE_SIZE, SORTS,
                             category_from_url, locale_is_known,
                             category_url, detect_bot_challenge,
                             is_product_url, is_supported_url, locale_from_url,
-                            page_url, pages_available, parse_listing,
+                            page_url, pages_available, parse_listing, tiles_belong_elsewhere,
                             parse_product_detail, parse_products,
                             product_link_count, references_own_assets, search_url,
                             total_results)
@@ -536,6 +536,17 @@ def _mask_credentials(text: str) -> str:
     return _CREDENTIALS_IN_URL_RE.sub(r"\1***:***@", text or "")
 
 
+def _served_body(response) -> Optional[str]:
+    """The navigation's own response body, or None if it cannot be read."""
+    if response is None:
+        return None
+    try:
+        return response.text()
+    except Exception as e:  # noqa: BLE001 — a redirect or a dropped body
+        logger.debug("Could not read the served document: %s", e)
+        return None
+
+
 def _content_when_settled(page, attempts: int = 4, pause_ms: int = 700):
     """page.content() that tolerates a page mid-navigation.
 
@@ -759,6 +770,9 @@ def _fetch_one_page(session, args, pool, page_num: int, url: str) -> PageOutcome
     # rotation, which is how a run quietly turns into a bill.
     budget = _SolveBudget(page_flow.SOLVES_PER_PAGE)
     html, state, load_failed = None, "ok", False
+    # The document as the server sent it, before the site's own script
+    # replaces the grid. Dropped once a solve replaces the document.
+    served_html = None
 
     for block_attempt in range(block_retries + 1):
         logger.info("Fetching page %d/%d: %s", page_num, args.pages, url)
@@ -774,6 +788,7 @@ def _fetch_one_page(session, args, pool, page_num: int, url: str) -> PageOutcome
                 response = session.page.goto(url, wait_until="domcontentloaded",
                                              timeout=60000)
                 nav_status = response.status if response is not None else None
+                served_html = _served_body(response)
                 load_failed = False
                 break
             except (PWTimeout, PWError) as e:
@@ -812,6 +827,7 @@ def _fetch_one_page(session, args, pool, page_num: int, url: str) -> PageOutcome
             # A solve navigated the page. Give the destination a moment
             # before judging what came back.
             session.page.wait_for_timeout(1000)
+            served_html = None
 
         html = _snapshot(session.page, url) or ""
         state = _classify(session.page, html, nav_status)
@@ -859,6 +875,7 @@ def _fetch_one_page(session, args, pool, page_num: int, url: str) -> PageOutcome
         if page_flow.should_solve(state):
             if budget.spend(lambda: handle_captcha_if_present(session.page, args)):
                 session.page.wait_for_timeout(1000)
+                served_html = None
                 html = _snapshot(session.page, url) or html
                 state = _classify(session.page, html)
                 # The VERIFIED outcome, and the only one worth reporting: a
@@ -972,6 +989,9 @@ def _fetch_one_page(session, args, pool, page_num: int, url: str) -> PageOutcome
     # sibling repos' scroll loop here would be dead code that looks
     # load-bearing.
 
+    html, source = page_flow.html_to_parse(served_html, html, nav_status, url)
+    logger.debug("Page %d parsed from the %s document.", page_num, source)
+
     # Dumping on success, not only on failure: a run can return the right
     # NUMBER of rows with a field silently unpopulated, and then the only way
     # to tell a parsing bug from a too-early snapshot is to inspect the exact
@@ -1026,6 +1046,17 @@ def _fetch_one_page(session, args, pool, page_num: int, url: str) -> PageOutcome
         return outcome
 
     products, listing = _parse_for_mode(html, session.page.url, args, page_num)
+    if listing is not None and tiles_belong_elsewhere(listing):
+        # The rows come from the JSON-LD and are right; what is missing is
+        # every column that only the tile carries. Said loudly, because the
+        # output alone looks normal.
+        logger.warning(
+            "Page %d: only %d of %d row(s) found their own tile among the "
+            "%d on the page — the grid belongs to another slice, so stock, "
+            "colour, collection and 'From' prices are null on this page. "
+            "Re-run with --dump-html and compare the ItemList with the "
+            "data-pid tiles.", page_num, listing.rows_with_tile or 0,
+            len(listing.rows), listing.tiles_on_page or 0)
     logger.info("Parsed %d row(s) from page %d.", len(products), page_num)
 
     if listing is not None:
