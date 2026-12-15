@@ -10,6 +10,10 @@ When it does, the release notes lead with it.
 
 ## [Unreleased]
 
+### Documentation
+
+- README: a *Verification* section with the green canary of 2026-12-14 (all three jobs, tile columns read on every page) and the live three-engine run of 2026-12-11.
+
 ### Changed
 
 - CI only: the offline-checks job runs on `ubuntu-24.04` instead of `ubuntu-latest`, which moved to Ubuntu 26.04, where `actions/setup-python` has no Python 3.9 build. 3.9 stays the supported floor.
