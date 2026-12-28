@@ -402,6 +402,19 @@ needs the `MONTBLANC_CDP_ENDPOINT` repository secret and **fails**, rather than
 skips, when the secret is absent: a skipped job would show green while the paid
 path went untested.
 
+The canary also checks, page by page, that the tile columns were read
+(`in_stock` known on at least half the rows). It was added in PR #15: the
+weekly runs of 2026-11-23 to 2026-12-07 failed only on price coverage, and the
+cause, found on 2026-12-11, also left the tile columns of pages 2+ empty.
+
+## Verification
+
+| Date, commit | Check | Conditions | Result |
+|---|---|---|---|
+| 2026-12-14, `e895838` | [Canary](https://github.com/2scraper/montblanc-scraper/actions/workflows/canary.yml), manual run, all three jobs | GitHub runner; listing and product jobs with no credentials, the third job through the 2Captcha Scraping Browser API | all green. Listing, `/en-us/writing-instruments`, price-asc, 3 pages: 72 rows, 72 priced (4 of them a 'From' minimum), tile columns read on 24 of 24 rows on every page, `status: complete`. Both product pages complete; the Scraping Browser API page complete, 24 rows |
+| 2026-12-11, PR #15 | the same listing command, each engine | one datacentre address, no proxy, no key | Playwright, Selenium and pyppeteer each exit 0, 72 rows, 72 priced, tile columns on every page |
+| 2026-11-23 to 2026-12-07 | Canary, weekly | GitHub runner | the listing job failed on price coverage (94%). Cause found 2026-12-11: the site's script replaces the grid of pages 2+ after load (fixed in PR #15) |
+
 ---
 
 ## Legal and courtesy
